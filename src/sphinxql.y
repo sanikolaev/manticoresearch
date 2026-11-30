@@ -161,6 +161,7 @@
 %token	TOK_SESSION
 %token	TOK_SHOW
 %token	TOK_SONAME
+%token	TOK_SQL_NO_CACHE
 %token	TOK_START
 %token	TOK_STATUS
 %token	TOK_STRING
@@ -559,8 +560,13 @@ sysvar_ext:				// name in token + subkeys, like var '@@session' and 1 subkey '.l
 
 //////////////////////////////////////////////////////////////////////////
 
+select_head:
+	TOK_SELECT
+	| TOK_SELECT TOK_SQL_NO_CACHE { pParser->SetLimit ( 0, -1 ); }
+	;
+
 select_without_from:
-	TOK_SELECT select_items_list opt_limit_clause
+	select_head select_items_list opt_limit_clause
 		{
 			pParser->m_pStmt->m_eStmt = STMT_SELECT_COLUMNS;
 		}
@@ -573,7 +579,7 @@ select_without_from:
 
 select:
 	select1
-	| TOK_SELECT TOK_IDENT '(' '(' select1 ')' opt_tablefunc_args ')'
+	| select_head TOK_IDENT '(' '(' select1 ')' opt_tablefunc_args ')'
 		{
 			assert ( pParser->m_pStmt->m_eStmt==STMT_SELECT ); // set by table argument
 			pParser->ToString ( pParser->m_pStmt->m_sTableFunc, $2 );
@@ -582,7 +588,7 @@ select:
 
 select1:
 	select_from
-	| TOK_SELECT select_items_list TOK_FROM '(' subselect_start select_from ')'
+	| select_head select_items_list TOK_FROM '(' subselect_start select_from ')'
 		opt_outer_order opt_outer_limit
 		{
 			assert ( pParser->m_pStmt->m_eStmt==STMT_SELECT ); // set by subselect
@@ -653,7 +659,7 @@ opt_outer_limit:
 	;
 
 select_from:
-	TOK_SELECT select_items_list
+	select_head select_items_list
 	TOK_FROM target_in_select_from opt_table_alias { pParser->m_pStmt->m_eStmt = STMT_SELECT; } // set stmt here to check the option below
 	opt_join_clause
 	opt_where_clause
