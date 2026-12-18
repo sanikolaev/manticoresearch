@@ -24,12 +24,12 @@ timeout 10 grep -qm1 'accepting connections' <(tail -n 1000 -f /tmp/pq-save/sear
 ––– output –––
 ready
 ––– input –––
-mysql --ssl-mode=DISABLED -h127.0.0.1 -P19306 -BN -e "CREATE TABLE pq (body text) type='pq'; INSERT INTO pq(id,query) VALUES (1,'alpha'); FLUSH TABLE pq; SHOW TABLE pq STATUS LIKE 'tid%'" | tr '\t' ':'
+mysql --ssl-mode=DISABLED -h127.0.0.1 -P19306 --skip-table --batch --raw --skip-column-names -e "CREATE TABLE pq (body text) type='pq'; INSERT INTO pq(id,query) VALUES (1,'alpha'); FLUSH TABLE pq; SHOW TABLE pq STATUS LIKE 'tid%'" | tr '\t' ':'
 ––– output –––
 tid:1
 tid_saved:1
 ––– input –––
-mysql --ssl-mode=DISABLED -h127.0.0.1 -P19306 -BN -e "INSERT INTO pq(id,query) VALUES (2,'beta'); SELECT id,query FROM pq ORDER BY id ASC; SHOW TABLE pq STATUS LIKE 'tid%'" | tr '\t' ':'
+mysql --ssl-mode=DISABLED -h127.0.0.1 -P19306 --skip-table --batch --raw --skip-column-names -e "INSERT INTO pq(id,query) VALUES (2,'beta'); SELECT id,query FROM pq ORDER BY id ASC; SHOW TABLE pq STATUS LIKE 'tid%'" | tr '\t' ':'
 ––– output –––
 1:alpha
 2:beta
@@ -42,8 +42,8 @@ test -s /tmp/pq-save/binlog.sha && test -s /tmp/pq-save/data/pq/pq.meta && mv /t
 fault-installed
 ––– input –––
 mysql --ssl-mode=DISABLED -h127.0.0.1 -P19306 -e 'FLUSH RAMCHUNK pq' > /tmp/pq-save/flush.out 2>&1; echo $? > /tmp/pq-save/flush.exit
-mysql --ssl-mode=DISABLED -h127.0.0.1 -P19306 -BN -e "SHOW TABLE pq STATUS LIKE 'tid%'" | tr '\t' ':' > /tmp/pq-save/failed-tids
-sha256sum --status -c /tmp/pq-save/binlog.sha && echo retained > /tmp/pq-save/binlog.result
+mysql --ssl-mode=DISABLED -h127.0.0.1 -P19306 --skip-table --batch --raw --skip-column-names -e "SHOW TABLE pq STATUS LIKE 'tid%'" | tr '\t' ':' > /tmp/pq-save/failed-tids
+sha256sum --status -c /tmp/pq-save/binlog.sha 2>/dev/null && echo retained > /tmp/pq-save/binlog.result
 test -d /tmp/pq-save/data/pq/pq.meta && grep -q 'failed to rename meta' /tmp/pq-save/searchd.log && echo rename-failed
 ––– output –––
 rename-failed
@@ -57,7 +57,7 @@ searchd --config /tmp/pq-save/searchd.conf >/dev/null 2>&1 && timeout 10 grep -q
 ––– output –––
 restarted
 ––– input –––
-mysql --ssl-mode=DISABLED -h127.0.0.1 -P19306 -BN -e 'SELECT id,query FROM pq ORDER BY id ASC' | tr '\t' ':'
+mysql --ssl-mode=DISABLED -h127.0.0.1 -P19306 --skip-table --batch --raw --skip-column-names -e 'SELECT id,query FROM pq ORDER BY id ASC' | tr '\t' ':'
 ––– output –––
 1:alpha
 2:beta
@@ -70,7 +70,7 @@ tid_saved:1
 retained
 flush-reported-error
 ––– input –––
-mysql --ssl-mode=DISABLED -h127.0.0.1 -P19306 -BN -e "FLUSH TABLE pq; SHOW TABLE pq STATUS LIKE 'tid%'" | tr '\t' ':'
+mysql --ssl-mode=DISABLED -h127.0.0.1 -P19306 --skip-table --batch --raw --skip-column-names -e "FLUSH TABLE pq; SHOW TABLE pq STATUS LIKE 'tid%'" | tr '\t' ':'
 ––– output –––
 tid:2
 tid_saved:2
