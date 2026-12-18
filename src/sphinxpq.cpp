@@ -2954,7 +2954,8 @@ bool PercolateIndex_c::Truncate ( CSphString & sError, Truncate_e eAction )
 	// DROP intentionally discards the table; a failing save must not prevent it.
 	// TRUNCATE, however, must commit metadata before discarding the rules.
 	// FIXME!!! however it should be replicated to cluster maybe with TOI
-	if ( !SaveMetaSnapshot ( SharedPQSlice_t ( pEmpty ), m_iTID, sError ) && eAction==TRUNCATE )
+	CSphString sDropError;
+	if ( !SaveMetaSnapshot ( SharedPQSlice_t ( pEmpty ), m_iTID, eAction==TRUNCATE ? sError : sDropError ) && eAction==TRUNCATE )
 		return false;
 
 	m_hQueries.Reset ( 256 );

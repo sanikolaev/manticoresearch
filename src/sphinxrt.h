@@ -192,7 +192,7 @@ public:
 	/// forcibly flush RAM chunk to disk
 	virtual void ForceRamFlush ( const char* szReason ) = 0;
 	// Checked operations allow PQ to report I/O errors without changing RT semantics.
-	virtual bool ForceRamFlushChecked ( const char* szReason, CSphString & sError )
+	virtual bool ForceRamFlushChecked ( const char* szReason, CSphString & )
 	{
 		ForceRamFlush ( szReason );
 		return true;
@@ -274,7 +274,7 @@ public:
 	virtual void EnableSave() = 0;
 	virtual bool IsSaveEnabled() const { return true; }
 	virtual void LockFileState ( CSphVector<CSphString> & dFiles ) = 0;
-	virtual bool LockFileStateChecked ( CSphVector<CSphString> & dFiles, CSphString & sError )
+	virtual bool LockFileStateChecked ( CSphVector<CSphString> & dFiles, CSphString & )
 	{
 		LockFileState ( dFiles );
 		return true;
