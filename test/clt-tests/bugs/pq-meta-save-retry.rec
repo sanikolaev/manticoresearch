@@ -24,7 +24,7 @@ mysql --ssl-mode=DISABLED -h127.0.0.1 -P19306 -e "CREATE TABLE pq (body text) ty
 open-fault-installed
 ––– input –––
 mysql --ssl-mode=DISABLED -h127.0.0.1 -P19306 -e 'FLUSH TABLE pq' > /tmp/pq-retry/flush.out 2>&1; test $? != 0 && grep -q 'failed to create' /tmp/pq-retry/flush.out && sha256sum --status -c /tmp/pq-retry/meta.sha && echo open-error
-mysql --ssl-mode=DISABLED -h127.0.0.1 -P19306 -BN -e "SHOW TABLE pq STATUS LIKE 'tid%'" | tr '\t' ':'
+mysql --ssl-mode=DISABLED -h127.0.0.1 -P19306 --skip-table --batch --raw --skip-column-names -e "SHOW TABLE pq STATUS LIKE 'tid%'" | tr '\t' ':'
 ––– output –––
 open-error
 tid:2
@@ -35,14 +35,14 @@ rmdir /tmp/pq-retry/data/pq/pq.meta.new && ln -s /dev/full /tmp/pq-retry/data/pq
 write-fault-installed
 ––– input –––
 mysql --ssl-mode=DISABLED -h127.0.0.1 -P19306 -e 'FLUSH RAMCHUNK pq' > /tmp/pq-retry/flush.out 2>&1; test $? != 0 && grep -qi 'No space left on device' /tmp/pq-retry/flush.out && sha256sum --status -c /tmp/pq-retry/meta.sha && echo write-error
-mysql --ssl-mode=DISABLED -h127.0.0.1 -P19306 -BN -e "SHOW TABLE pq STATUS LIKE 'tid%'" | tr '\t' ':'
+mysql --ssl-mode=DISABLED -h127.0.0.1 -P19306 --skip-table --batch --raw --skip-column-names -e "SHOW TABLE pq STATUS LIKE 'tid%'" | tr '\t' ':'
 ––– output –––
 write-error
 tid:2
 tid_saved:1
 ––– input –––
 rm -f /tmp/pq-retry/data/pq/pq.meta.new
-mysql --ssl-mode=DISABLED -h127.0.0.1 -P19306 -BN -e "FLUSH TABLE pq; SHOW TABLE pq STATUS LIKE 'tid%'; INSERT INTO pq(id,query) VALUES (3,'gamma')" | tr '\t' ':'
+mysql --ssl-mode=DISABLED -h127.0.0.1 -P19306 --skip-table --batch --raw --skip-column-names -e "FLUSH TABLE pq; SHOW TABLE pq STATUS LIKE 'tid%'; INSERT INTO pq(id,query) VALUES (3,'gamma')" | tr '\t' ':'
 ––– output –––
 tid:2
 tid_saved:2
@@ -52,7 +52,7 @@ sha256sum /tmp/pq-retry/data/pq/pq.meta > /tmp/pq-retry/meta.sha && mkdir /tmp/p
 open-fault-installed
 ––– input –––
 mysql --ssl-mode=DISABLED -h127.0.0.1 -P19306 -e 'TRUNCATE TABLE pq' > /tmp/pq-retry/truncate.out 2>&1; test $? != 0 && grep -q 'failed to create' /tmp/pq-retry/truncate.out && sha256sum --status -c /tmp/pq-retry/meta.sha && echo truncate-error
-mysql --ssl-mode=DISABLED -h127.0.0.1 -P19306 -BN -e "SELECT id,query FROM pq ORDER BY id ASC; SHOW TABLE pq STATUS LIKE 'tid%'" | tr '\t' ':'
+mysql --ssl-mode=DISABLED -h127.0.0.1 -P19306 --skip-table --batch --raw --skip-column-names -e "SELECT id,query FROM pq ORDER BY id ASC; SHOW TABLE pq STATUS LIKE 'tid%'" | tr '\t' ':'
 ––– output –––
 truncate-error
 1:alpha
@@ -62,14 +62,14 @@ tid:3
 tid_saved:2
 ––– input –––
 mysql --ssl-mode=DISABLED -h127.0.0.1 -P19306 -e 'FREEZE pq' > /tmp/pq-retry/freeze.out 2>&1; test $? != 0 && grep -q 'failed to create' /tmp/pq-retry/freeze.out && echo freeze-error
-mysql --ssl-mode=DISABLED -h127.0.0.1 -P19306 -BN -e "SHOW TABLE pq STATUS LIKE 'locked'" | tr '\t' ':'
+mysql --ssl-mode=DISABLED -h127.0.0.1 -P19306 --skip-table --batch --raw --skip-column-names -e "SHOW TABLE pq STATUS LIKE 'locked'" | tr '\t' ':'
 ––– output –––
 freeze-error
 locked:0
 ––– input –––
 rmdir /tmp/pq-retry/data/pq/pq.meta.new
-mysql --ssl-mode=DISABLED -h127.0.0.1 -P19306 -BN -e "FREEZE pq" | grep -q 'pq.meta' && echo frozen
-mysql --ssl-mode=DISABLED -h127.0.0.1 -P19306 -BN -e "SHOW TABLE pq STATUS LIKE 'locked'; UNFREEZE pq; SHOW TABLE pq STATUS LIKE 'locked'; SHOW TABLE pq STATUS LIKE 'tid%'" | tr '\t' ':'
+mysql --ssl-mode=DISABLED -h127.0.0.1 -P19306 --skip-table --batch --raw --skip-column-names -e "FREEZE pq" | grep -q 'pq.meta' && echo frozen
+mysql --ssl-mode=DISABLED -h127.0.0.1 -P19306 --skip-table --batch --raw --skip-column-names -e "SHOW TABLE pq STATUS LIKE 'locked'; UNFREEZE pq; SHOW TABLE pq STATUS LIKE 'locked'; SHOW TABLE pq STATUS LIKE 'tid%'" | tr '\t' ':'
 ––– output –––
 frozen
 locked:1
@@ -86,7 +86,7 @@ searchd --config /tmp/pq-retry/searchd.conf >/dev/null 2>&1 && timeout 10 grep -
 ––– output –––
 restarted
 ––– input –––
-mysql --ssl-mode=DISABLED -h127.0.0.1 -P19306 -BN -e 'SELECT id,query FROM pq ORDER BY id ASC' | tr '\t' ':'
+mysql --ssl-mode=DISABLED -h127.0.0.1 -P19306 --skip-table --batch --raw --skip-column-names -e 'SELECT id,query FROM pq ORDER BY id ASC' | tr '\t' ':'
 ––– output –––
 4:delta
 ––– input –––

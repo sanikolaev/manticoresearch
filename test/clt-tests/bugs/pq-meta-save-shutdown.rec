@@ -21,12 +21,12 @@ searchd --config /tmp/pq-shutdown/searchd.conf >/dev/null 2>&1 && timeout 10 gre
 ––– output –––
 ready
 ––– input –––
-mysql --ssl-mode=DISABLED -h127.0.0.1 -P19307 -BN -e "CREATE TABLE healthy (body text) type='pq'; CREATE TABLE pq (body text) type='pq'; INSERT INTO pq(id,query) VALUES (1,'alpha'); FLUSH TABLE pq; INSERT INTO pq(id,query) VALUES (2,'beta'); FREEZE healthy" >/dev/null && mkdir /tmp/pq-shutdown/data/pq/pq.meta.new && echo ready-to-freeze
+mysql --ssl-mode=DISABLED -h127.0.0.1 -P19307 --skip-table --batch --raw --skip-column-names -e "CREATE TABLE healthy (body text) type='pq'; CREATE TABLE pq (body text) type='pq'; INSERT INTO pq(id,query) VALUES (1,'alpha'); FLUSH TABLE pq; INSERT INTO pq(id,query) VALUES (2,'beta'); FREEZE healthy" >/dev/null && mkdir /tmp/pq-shutdown/data/pq/pq.meta.new && echo ready-to-freeze
 ––– output –––
 ready-to-freeze
 ––– input –––
 mysql --ssl-mode=DISABLED -h127.0.0.1 -P19307 -e 'FREEZE healthy,pq' > /tmp/pq-shutdown/freeze.out 2>&1; test $? != 0 && grep -q 'failed to create' /tmp/pq-shutdown/freeze.out && echo freeze-error
-mysql --ssl-mode=DISABLED -h127.0.0.1 -P19307 -BN -e "SHOW TABLE healthy STATUS LIKE 'locked'; SHOW TABLE pq STATUS LIKE 'locked'" | tr '\t' ':'
+mysql --ssl-mode=DISABLED -h127.0.0.1 -P19307 --skip-table --batch --raw --skip-column-names -e "SHOW TABLE healthy STATUS LIKE 'locked'; SHOW TABLE pq STATUS LIKE 'locked'" | tr '\t' ':'
 ––– output –––
 freeze-error
 locked:1
@@ -49,7 +49,7 @@ searchd --config /tmp/pq-shutdown/searchd.conf >/dev/null 2>&1 && timeout 10 gre
 ––– output –––
 restarted
 ––– input –––
-mysql --ssl-mode=DISABLED -h127.0.0.1 -P19307 -BN -e 'SELECT id,query FROM pq ORDER BY id ASC' | tr '\t' ':'
+mysql --ssl-mode=DISABLED -h127.0.0.1 -P19307 --skip-table --batch --raw --skip-column-names -e 'SELECT id,query FROM pq ORDER BY id ASC' | tr '\t' ':'
 ––– output –––
 1:alpha
 2:beta
