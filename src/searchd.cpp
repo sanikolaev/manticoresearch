@@ -10408,7 +10408,11 @@ void HandleMysqlFlushRtindex ( RowBuffer_i & tOut, const SqlStmt_t & tStmt )
 		return;
 	}
 
-	RIdx_T<RtIndex_i*> ( pIndex )->ForceRamFlush ( "forced" );
+	if ( !RIdx_T<RtIndex_i*> ( pIndex )->ForceRamFlushChecked ( "forced", sError ) )
+	{
+		tOut.Error ( sError.cstr() );
+		return;
+	}
 	tOut.Ok();
 }
 
@@ -12812,6 +12816,7 @@ void HandleMysqlFreezeIndexes ( RowBuffer_i& tOut, const SqlStmt_t& tStmt, CSphS
 {
 	// search through specified local indexes
 	StrVec_t dIndexes, dNonlockedIndexes, dIndexFiles;
+	CSphVector<cServedIndexRefPtr_c> dFrozenIndexes;
 
 	ParseIndexList ( tStmt.m_sIndex, dIndexes );
 	for ( const auto& sIndex : dIndexes )
@@ -12831,7 +12836,22 @@ void HandleMysqlFreezeIndexes ( RowBuffer_i& tOut, const SqlStmt_t& tStmt, CSphS
 			// 3. We wait until protection released.
 			// 4. Update tries to w-lock the index, locked by us.
 			auto * pRt = static_cast<RtIndex_i *> ( UnlockedHazardIdxFromServed ( *pIndex ) );
-			pRt->LockFileState ( dIndexFiles );
+			CSphString sError;
+			if ( !pRt->LockFileStateChecked ( dIndexFiles, sError ) )
+			{
+				// A failed FREEZE returns no file list. Release only locks taken
+				// by this statement, leaving any earlier freezes intact.
+				for ( const auto & pFrozen : dFrozenIndexes )
+				{
+					if ( ServedDesc_t::IsMutable ( pFrozen ) )
+						RIdx_T<RtIndex_i*> ( pFrozen )->EnableSave();
+					else if ( pFrozen->UnlockRead() )
+						g_bNeedRotate = true;
+				}
+				tOut.Error ( sError.cstr() );
+				return;
+			}
+			dFrozenIndexes.Add ( pIndex );
 			continue;
 		}
 		Threads::Coro::ScopedFreezeTransition_c tFreezing { pIndex->Locker() };
@@ -12849,6 +12869,7 @@ void HandleMysqlFreezeIndexes ( RowBuffer_i& tOut, const SqlStmt_t& tStmt, CSphS
 				continue;
 			}
 			RIdx_c ( pIndex )->GetIndexFiles ( dIndexFiles, dIndexFiles );
+			dFrozenIndexes.Add ( pIndex );
 			continue;
 		}
 

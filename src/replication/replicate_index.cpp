@@ -43,6 +43,8 @@ public:
 		m_pServedIndex = nullptr;
 	}
 
+	void Dismiss() { m_pServedIndex = nullptr; }
+
 	~IndexSaveGuard_c()
 	{
 		EnableSave();
@@ -147,7 +149,12 @@ bool ReplicateIndexToNodes ( const CSphString& sCluster, const CSphString& sInde
 	StrVec_t dIndexFiles;
 	IndexSaveGuard_c tIndexSaveGuard ( pServedIndex );
 	RIdx_T<RtIndex_i*> pIndex { pServedIndex };
-	pIndex->LockFileState ( dIndexFiles );
+	CSphString sError;
+	if ( !pIndex->LockFileStateChecked ( dIndexFiles, sError ) )
+	{
+		tIndexSaveGuard.Dismiss(); // no save lock was acquired
+		return TlsMsg::Err ( "%s", sError.cstr() );
+	}
 
 	CSphString sIndexPath = pServedIndex->m_sIndexPath;
 	IndexType_e eType = pServedIndex->m_eType;
