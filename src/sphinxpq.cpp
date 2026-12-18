@@ -94,6 +94,7 @@ public:
 
 	bool Prealloc ( bool bStripPath, FilenameBuilder_i * pFilenameBuilder, StrVec_t & dWarnings ) override;
 	void PostSetup() override EXCLUDES ( m_tLock );
+	bool PostSetupChecked ( CSphString & sError ) override EXCLUDES ( m_tLock, m_tSaveLock );
 	bool BindAccum ( RtAccum_t * pAccExt, CSphString * pError = nullptr ) override;
 	TokenizerRefPtr_c CloneIndexingTokenizer() const override { return m_pTokenizerIndexing->Clone ( SPH_CLONE_INDEX ); }
 	void SaveMeta ( bool bShutdown = false ) EXCLUDES ( m_tLock, m_tSaveLock );
@@ -118,6 +119,7 @@ public:
 	bool IsSameSettings ( CSphReconfigureSettings & tSettings, CSphReconfigureSetup & tSetup, StrVec_t & dWarnings, CSphString & sError ) const override;
 
 	bool Reconfigure ( CSphReconfigureSetup & tSetup ) override EXCLUDES ( m_tLock );
+	RtActionResult_e ReconfigureResult ( CSphReconfigureSetup & tSetup ) override EXCLUDES ( m_tLock );
 	void ProcessDiskChunk ( int, VisitChunk_fn&& ) const final {};
 	int64_t GetLastFlushTimestamp() const override { return m_tmSaved; }
 
@@ -153,6 +155,7 @@ private:
 	int64_t							m_tmSaved = 0;
 	int								m_iDisabledCounter = 0;
 	bool							m_bHasFiles = false;
+	std::atomic<bool>				m_bMetaSaveFailed { false };
 
 	StoredQuerySharedPtrVecSharedPtr_t	m_pQueries GUARDED_BY ( m_tLock );
 	OpenHashTable_T<int64_t, int>		m_hQueries GUARDED_BY ( m_tLock ); // QUID -> query
@@ -184,7 +187,7 @@ private:
 
 	StoredQuerySharedPtrVecSharedPtr_t MakeClone () const REQUIRES_SHARED ( m_tLock );
 	void AddToStoredUnl ( StoredQuerySharedPtr_t tNew ) REQUIRES ( m_tLock );
-	void PostSetupUnl () REQUIRES ( m_tLock, m_tSaveLock );
+	bool PostSetupUnl ( CSphString & sError ) REQUIRES ( m_tLock, m_tSaveLock );
 	SharedPQSlice_t GetStored () const EXCLUDES ( m_tLock );
 	SharedPQSlice_t GetStoredUnl () const REQUIRES_SHARED ( m_tLock );
 	bool IsSaveDisabled() const noexcept;
@@ -2419,7 +2422,7 @@ bool PercolateIndex_c::MultiQuery ( CSphQueryResult & tResult, const CSphQuery &
 	return false;
 }
 
-void PercolateIndex_c::PostSetupUnl()
+bool PercolateIndex_c::PostSetupUnl ( CSphString & sSaveError )
 {
 	PercolateIndex_i::PostSetup();
 	m_iMaxCodepointLength = m_pTokenizer->GetMaxCodepointLength();
@@ -2498,18 +2501,22 @@ void PercolateIndex_c::PostSetupUnl()
 
 	// still need index files for index just created from config
 	if ( !m_bHasFiles )
-	{
-		CSphString sError;
-		SaveMetaSnapshot ( SharedPQSlice_t ( m_pQueries ), m_iTID, sError );
-	}
+		return SaveMetaSnapshot ( SharedPQSlice_t ( m_pQueries ), m_iTID, sSaveError );
 
+	return true;
 }
 
 void PercolateIndex_c::PostSetup () EXCLUDES ( m_tLock )
 {
+	CSphString sError;
+	PostSetupChecked ( sError );
+}
+
+bool PercolateIndex_c::PostSetupChecked ( CSphString & sError )
+{
 	ScopedCoroMutex_t tSave ( m_tSaveLock );
 	SccWL_t wLock ( m_tLock );
-	PostSetupUnl();
+	return PostSetupUnl ( sError );
 }
 
 // load old-style (legacy) binary meta
@@ -2841,6 +2848,7 @@ bool PercolateIndex_c::SaveMetaSnapshot ( const SharedPQSlice_t& dStored, int64_
 
 	auto fnFail = [&]()
 	{
+		m_bMetaSaveFailed = true;
 		sphWarning ( "table '%s': %s", GetName(), sError.cstr() );
 		return false;
 	};
@@ -2917,6 +2925,7 @@ bool PercolateIndex_c::SaveMetaSnapshot ( const SharedPQSlice_t& dStored, int64_
 	Binlog::NotifyIndexFlush ( iTID, GetName(), (Binlog::Shutdown_e)bShutdown, Binlog::NoSave );
 	m_iSavedTID = iTID;
 	m_tmSaved = sphMicroTimer();
+	m_bMetaSaveFailed = false;
 	return true;
 }
 
@@ -3079,14 +3088,18 @@ bool PercolateIndex_c::Reconfigure ( CSphReconfigureSetup & tSetup )
 	m_hQueries.Clear();
 
 	// note: m_tLockHash and m_tLock is still held here.
-	PostSetupUnl();
-	return true;
+	return PostSetupUnl ( m_sLastError );
+}
+
+RtActionResult_e PercolateIndex_c::ReconfigureResult ( CSphReconfigureSetup & tSetup )
+{
+	return Reconfigure ( tSetup ) ? RtActionResult_e::OK : RtActionResult_e::TABLE_USABLE;
 }
 
 bool PercolateIndex_c::IsFlushNeed() const
 {
 	// m_iTID get managed by binlog that is why wo binlog there is no need to compare it
-	if ( Binlog::IsActive() && m_tmSaved && m_iTID<=m_iSavedTID )
+	if ( Binlog::IsActive() && !m_bMetaSaveFailed && m_tmSaved && m_iTID<=m_iSavedTID )
 		return false;
 
 	return !IsSaveDisabled();
