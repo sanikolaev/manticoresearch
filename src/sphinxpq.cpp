@@ -187,7 +187,7 @@ private:
 
 	StoredQuerySharedPtrVecSharedPtr_t MakeClone () const REQUIRES_SHARED ( m_tLock );
 	void AddToStoredUnl ( StoredQuerySharedPtr_t tNew ) REQUIRES ( m_tLock );
-	bool PostSetupUnl ( CSphString & sError ) REQUIRES ( m_tLock, m_tSaveLock );
+	bool PostSetupUnl ( CSphString & sError, bool bReconfigure = false ) REQUIRES ( m_tLock, m_tSaveLock );
 	SharedPQSlice_t GetStored () const EXCLUDES ( m_tLock );
 	SharedPQSlice_t GetStoredUnl () const REQUIRES_SHARED ( m_tLock );
 	bool IsSaveDisabled() const noexcept;
@@ -2422,7 +2422,7 @@ bool PercolateIndex_c::MultiQuery ( CSphQueryResult & tResult, const CSphQuery &
 	return false;
 }
 
-bool PercolateIndex_c::PostSetupUnl ( CSphString & sSaveError )
+bool PercolateIndex_c::PostSetupUnl ( CSphString & sSaveError, bool bReconfigure )
 {
 	PercolateIndex_i::PostSetup();
 	m_iMaxCodepointLength = m_pTokenizer->GetMaxCodepointLength();
@@ -2499,8 +2499,9 @@ bool PercolateIndex_c::PostSetupUnl ( CSphString & sSaveError )
 	}
 	m_dLoadedQueries.Reset ( 0 );
 
-	// still need index files for index just created from config
-	if ( !m_bHasFiles )
+	// Initial setup needs a meta file; a reconfiguration must persist settings
+	// even on an existing table and without a new binlog TID.
+	if ( bReconfigure || !m_bHasFiles )
 		return SaveMetaSnapshot ( SharedPQSlice_t ( m_pQueries ), m_iTID, sSaveError );
 
 	return true;
@@ -3059,6 +3060,30 @@ bool PercolateIndex_c::IsSameSettings ( CSphReconfigureSettings & tSettings, CSp
 bool PercolateIndex_c::Reconfigure ( CSphReconfigureSetup & tSetup )
 {
 	ScopedCoroMutex_t tSave ( m_tSaveLock ); // a save writes the settings changed below
+	SccWL_t wLock ( m_tLock ); // no concurrent query mutations during reconfigure
+	if ( m_iLockFD<0 || IsSaveDisabled() )
+	{
+		m_sLastError.SetSprintf ( "table '%s': metadata save is disabled or table is not locked", GetName() );
+		return false;
+	}
+
+	// Keep the entire old live configuration, including compiled queries, until
+	// the new metadata is committed. A failed ALTER must not change matching
+	// semantics or discard rules that cannot be compiled with the new settings.
+	auto tOldSchema = m_tSchema;
+	auto tOldSettings = m_tSettings;
+	auto pOldTokenizer = m_pTokenizer;
+	auto pOldQueryTokenizer = m_pQueryTokenizer;
+	auto pOldQueryTokenizerJson = m_pQueryTokenizerJson;
+	auto pOldTokenizerIndexing = m_pTokenizerIndexing;
+	auto pOldDict = m_pDict;
+	auto pOldFieldFilter = std::move ( m_pFieldFilter );
+	auto tOldMorphFields = m_tMorphFields;
+	auto dOldHitlessWords = std::move ( m_dHitlessWords );
+	int iOldMaxCodepointLength = m_iMaxCodepointLength;
+	auto pOldQueries = m_pQueries;
+	auto hOldQueries = std::move ( m_hQueries );
+
 	m_tSchema = tSetup.m_tSchema;
 
 	Setup ( tSetup.m_tIndex );
@@ -3069,8 +3094,6 @@ bool PercolateIndex_c::Reconfigure ( CSphReconfigureSetup & tSetup )
 	m_iMaxCodepointLength = m_pTokenizer->GetMaxCodepointLength();
 	SetupQueryTokenizer();
 
-	SccWL_t wLock ( m_tLock ); // ensure nothing will be changed during reconfigure pass.
-
 	m_dLoadedQueries.Reset ( m_pQueries->GetLength() );
 	ARRAY_FOREACH ( i, m_dLoadedQueries )
 	{
@@ -3080,15 +3103,35 @@ bool PercolateIndex_c::Reconfigure ( CSphReconfigureSetup & tSetup )
 		tQuery.m_iQUID = pStored->m_iQUID;
 		tQuery.m_sQuery = pStored->m_sQuery;
 		tQuery.m_sTags = pStored->m_sTags;
+		tQuery.m_bQL = pStored->m_bQL;
 		tQuery.m_dFilters.CopyFrom ( pStored->m_dFilters );
 		tQuery.m_dFilterTree.CopyFrom ( pStored->m_dFilterTree );
 	}
 
 	m_pQueries = new CSphVector<StoredQuerySharedPtr_t>;
 	m_hQueries.Clear();
+	++m_iGeneration;
 
-	// note: m_tLockHash and m_tLock is still held here.
-	return PostSetupUnl ( m_sLastError );
+	if ( PostSetupUnl ( m_sLastError, true ) )
+		return true;
+
+	// SaveMetaSnapshot did not publish the new meta. Restore the old state
+	// without recompiling queries (which could itself fail or lose rules).
+	m_tSchema = std::move ( tOldSchema );
+	m_tSettings = std::move ( tOldSettings );
+	m_pTokenizer = std::move ( pOldTokenizer );
+	m_pQueryTokenizer = std::move ( pOldQueryTokenizer );
+	m_pQueryTokenizerJson = std::move ( pOldQueryTokenizerJson );
+	m_pTokenizerIndexing = std::move ( pOldTokenizerIndexing );
+	m_pDict = std::move ( pOldDict );
+	m_pFieldFilter = std::move ( pOldFieldFilter );
+	m_tMorphFields = std::move ( tOldMorphFields );
+	m_dHitlessWords = std::move ( dOldHitlessWords );
+	m_iMaxCodepointLength = iOldMaxCodepointLength;
+	m_pQueries = std::move ( pOldQueries );
+	m_hQueries = std::move ( hOldQueries );
+	++m_iGeneration;
+	return false;
 }
 
 RtActionResult_e PercolateIndex_c::ReconfigureResult ( CSphReconfigureSetup & tSetup )
