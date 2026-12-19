@@ -19,11 +19,11 @@ searchd --config /tmp/pq-retry/searchd.conf >/dev/null 2>&1 && timeout 10 grep -
 ––– output –––
 ready
 ––– input –––
-mysql --ssl-mode=DISABLED -h127.0.0.1 -P19306 -e "CREATE TABLE pq (body text) type='pq'; INSERT INTO pq(id,query) VALUES (1,'alpha'); FLUSH TABLE pq; INSERT INTO pq(id,query) VALUES (2,'beta')" && sha256sum /tmp/pq-retry/data/pq/pq.meta > /tmp/pq-retry/meta.sha && mkdir /tmp/pq-retry/data/pq/pq.meta.new && echo open-fault-installed
+mysql --ssl-mode=DISABLED -h127.0.0.1 -P19306 -e "CREATE TABLE pq (body text) type='pq'; INSERT INTO pq(id,query) VALUES (1,'alpha'); FLUSH TABLE pq; INSERT INTO pq(id,query) VALUES (2,'beta')" && cp /tmp/pq-retry/data/pq/pq.meta /tmp/pq-retry/old.meta && timeout 5 sha256sum /tmp/pq-retry/data/pq/pq.meta > /tmp/pq-retry/meta.sha && mkdir /tmp/pq-retry/data/pq/pq.meta.new && echo open-fault-installed
 ––– output –––
 open-fault-installed
 ––– input –––
-mysql --ssl-mode=DISABLED -h127.0.0.1 -P19306 -e 'FLUSH TABLE pq' > /tmp/pq-retry/flush.out 2>&1; test $? != 0 && grep -q 'failed to create' /tmp/pq-retry/flush.out && sha256sum --status -c /tmp/pq-retry/meta.sha && echo open-error
+mysql --ssl-mode=DISABLED -h127.0.0.1 -P19306 -e 'FLUSH TABLE pq' > /tmp/pq-retry/flush.out 2>&1; test $? != 0 && grep -q 'failed to create' /tmp/pq-retry/flush.out && timeout 5 sha256sum --status -c /tmp/pq-retry/meta.sha && echo open-error
 mysql --ssl-mode=DISABLED -h127.0.0.1 -P19306 --skip-table --batch --raw --skip-column-names -e "SHOW TABLE pq STATUS LIKE 'tid%'" | tr '\t' ':'
 ––– output –––
 open-error
@@ -34,24 +34,33 @@ rmdir /tmp/pq-retry/data/pq/pq.meta.new && ln -s /dev/full /tmp/pq-retry/data/pq
 ––– output –––
 write-fault-installed
 ––– input –––
-mysql --ssl-mode=DISABLED -h127.0.0.1 -P19306 -e 'FLUSH RAMCHUNK pq' > /tmp/pq-retry/flush.out 2>&1; test $? != 0 && grep -qi 'No space left on device' /tmp/pq-retry/flush.out && sha256sum --status -c /tmp/pq-retry/meta.sha && echo write-error
+mysql --ssl-mode=DISABLED -h127.0.0.1 -P19306 -e 'FLUSH RAMCHUNK pq' > /tmp/pq-retry/flush.out 2>&1; test $? != 0 && grep -qi 'No space left on device' /tmp/pq-retry/flush.out && timeout 5 sha256sum --status -c /tmp/pq-retry/meta.sha && echo write-error
 mysql --ssl-mode=DISABLED -h127.0.0.1 -P19306 --skip-table --batch --raw --skip-column-names -e "SHOW TABLE pq STATUS LIKE 'tid%'" | tr '\t' ':'
 ––– output –––
 write-error
 tid:2
 tid_saved:1
+––– comment –––
+The old implementation can rename the /dev/full symlink over the real meta.
+Detect this corruption, then repair the injected fault so the remaining checks
+can run even on the broken implementation. Never hash a device.
 ––– input –––
+test ! -L /tmp/pq-retry/data/pq/pq.meta && test -f /tmp/pq-retry/data/pq/pq.meta && echo meta-file-preserved
+––– output –––
+meta-file-preserved
+––– input –––
+if [ -L /tmp/pq-retry/data/pq/pq.meta ]; then rm -f /tmp/pq-retry/data/pq/pq.meta && cp /tmp/pq-retry/old.meta /tmp/pq-retry/data/pq/pq.meta; fi
 rm -f /tmp/pq-retry/data/pq/pq.meta.new
 mysql --ssl-mode=DISABLED -h127.0.0.1 -P19306 --skip-table --batch --raw --skip-column-names -e "FLUSH TABLE pq; SHOW TABLE pq STATUS LIKE 'tid%'; INSERT INTO pq(id,query) VALUES (3,'gamma')" | tr '\t' ':'
 ––– output –––
 tid:2
 tid_saved:2
 ––– input –––
-sha256sum /tmp/pq-retry/data/pq/pq.meta > /tmp/pq-retry/meta.sha && mkdir /tmp/pq-retry/data/pq/pq.meta.new && echo open-fault-installed
+timeout 5 sha256sum /tmp/pq-retry/data/pq/pq.meta > /tmp/pq-retry/meta.sha && mkdir /tmp/pq-retry/data/pq/pq.meta.new && echo open-fault-installed
 ––– output –––
 open-fault-installed
 ––– input –––
-mysql --ssl-mode=DISABLED -h127.0.0.1 -P19306 -e 'TRUNCATE TABLE pq' > /tmp/pq-retry/truncate.out 2>&1; test $? != 0 && grep -q 'failed to create' /tmp/pq-retry/truncate.out && sha256sum --status -c /tmp/pq-retry/meta.sha && echo truncate-error
+mysql --ssl-mode=DISABLED -h127.0.0.1 -P19306 -e 'TRUNCATE TABLE pq' > /tmp/pq-retry/truncate.out 2>&1; test $? != 0 && grep -q 'failed to create' /tmp/pq-retry/truncate.out && timeout 5 sha256sum --status -c /tmp/pq-retry/meta.sha && echo truncate-error
 mysql --ssl-mode=DISABLED -h127.0.0.1 -P19306 --skip-table --batch --raw --skip-column-names -e "SELECT id,query FROM pq ORDER BY id ASC; SHOW TABLE pq STATUS LIKE 'tid%'" | tr '\t' ':'
 ––– output –––
 truncate-error
