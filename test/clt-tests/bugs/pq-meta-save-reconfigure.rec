@@ -32,7 +32,7 @@ fault-installed
 mysql --ssl-mode=DISABLED -h127.0.0.1 -P19307 --skip-table --batch --raw --skip-column-names -e "CALL PQ('pq','running',0 AS docs_json)" > /tmp/pq-reconfigure/matches && wc -l < /tmp/pq-reconfigure/matches
 mysql --ssl-mode=DISABLED -h127.0.0.1 -P19307 -e 'ALTER TABLE pq RECONFIGURE' > /tmp/pq-reconfigure/alter.out 2>&1; test $? != 0 && grep -q 'failed to create' /tmp/pq-reconfigure/alter.out && sha256sum --status -c /tmp/pq-reconfigure/meta.sha && echo alter-error
 mysql --ssl-mode=DISABLED -h127.0.0.1 -P19307 --skip-table --batch --raw --skip-column-names -e "CALL PQ('pq','running',0 AS docs_json)" > /tmp/pq-reconfigure/matches && wc -l < /tmp/pq-reconfigure/matches
-mysql --ssl-mode=DISABLED -h127.0.0.1 -P19307 --skip-table --batch --raw --skip-column-names -e 'SELECT id,query,tags FROM pq; SHOW TABLE pq STATUS LIKE "tid%"' | tr '\t' ':'
+mysql --ssl-mode=DISABLED -h127.0.0.1 -P19307 --skip-table --batch --raw --skip-column-names -e "SELECT id,query,tags FROM pq; SHOW TABLE pq STATUS LIKE 'tid%'" | tr '\t' ':'
 ––– output –––
 0
 alter-error
@@ -44,7 +44,7 @@ tid_saved:1
 rmdir /tmp/pq-reconfigure/pq.meta.new
 mysql --ssl-mode=DISABLED -h127.0.0.1 -P19307 -e 'ALTER TABLE pq RECONFIGURE' && echo altered
 mysql --ssl-mode=DISABLED -h127.0.0.1 -P19307 --skip-table --batch --raw --skip-column-names -e "CALL PQ('pq','running',0 AS docs_json)" > /tmp/pq-reconfigure/matches && wc -l < /tmp/pq-reconfigure/matches
-mysql --ssl-mode=DISABLED -h127.0.0.1 -P19307 --skip-table --batch --raw --skip-column-names -e 'SHOW TABLE pq STATUS LIKE "tid%"' | tr '\t' ':'
+mysql --ssl-mode=DISABLED -h127.0.0.1 -P19307 --skip-table --batch --raw --skip-column-names -e "SHOW TABLE pq STATUS LIKE 'tid%'" | tr '\t' ':'
 ––– output –––
 altered
 1
@@ -71,7 +71,7 @@ alter-error
 rmdir /tmp/pq-reconfigure/pq.meta.new
 mysql --ssl-mode=DISABLED -h127.0.0.1 -P19307 -e 'ALTER TABLE pq RECONFIGURE' && echo altered
 mysql --ssl-mode=DISABLED -h127.0.0.1 -P19307 --skip-table --batch --raw --skip-column-names -e "CALL PQ('pq','running',0 AS docs_json)" > /tmp/pq-reconfigure/matches && wc -l < /tmp/pq-reconfigure/matches
-mysql --ssl-mode=DISABLED -h127.0.0.1 -P19307 --skip-table --batch --raw --skip-column-names -e 'SELECT id,query,tags FROM pq; SHOW TABLE pq STATUS LIKE "tid%"' | tr '\t' ':'
+mysql --ssl-mode=DISABLED -h127.0.0.1 -P19307 --skip-table --batch --raw --skip-column-names -e "SELECT id,query,tags FROM pq; SHOW TABLE pq STATUS LIKE 'tid%'" | tr '\t' ':'
 ––– output –––
 altered
 0
