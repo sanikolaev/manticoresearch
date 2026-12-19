@@ -1,0 +1,80 @@
+––– comment –––
+A failed metadata rename must not discard the only binlog containing acknowledged
+PQ rules. Restore the last good metadata after an abrupt shutdown, then verify
+the actual recovered rules before checking the flush error and saved TID.
+––– input –––
+mkdir -p /tmp/pq-save/data /tmp/pq-save/binlog
+cat > /tmp/pq-save/searchd.conf <<'CONF'
+searchd {
+  listen = 127.0.0.1:19306:mysql
+  log = /tmp/pq-save/searchd.log
+  pid_file = /tmp/pq-save/searchd.pid
+  data_dir = /tmp/pq-save/data
+  binlog_path = /tmp/pq-save/binlog
+  binlog_flush = 1
+  rt_flush_period = 3600
+  watchdog = 0
+}
+CONF
+searchd --config /tmp/pq-save/searchd.conf >/dev/null 2>&1 && echo started
+––– output –––
+started
+––– input –––
+timeout 10 grep -qm1 'accepting connections' <(tail -n 1000 -f /tmp/pq-save/searchd.log) && echo ready
+––– output –––
+ready
+––– input –––
+mysql --ssl-mode=DISABLED -h127.0.0.1 -P19306 --skip-table --batch --raw --skip-column-names -e "CREATE TABLE pq (body text) type='pq'; INSERT INTO pq(id,query) VALUES (1,'alpha'); FLUSH TABLE pq; SHOW TABLE pq STATUS LIKE 'tid%'" | tr '\t' ':'
+––– output –––
+tid:1
+tid_saved:1
+––– input –––
+mysql --ssl-mode=DISABLED -h127.0.0.1 -P19306 --skip-table --batch --raw --skip-column-names -e "INSERT INTO pq(id,query) VALUES (2,'beta'); SELECT id,query FROM pq ORDER BY id ASC; SHOW TABLE pq STATUS LIKE 'tid%'" | tr '\t' ':'
+––– output –––
+1:alpha
+2:beta
+tid:2
+tid_saved:1
+––– input –––
+find /tmp/pq-save/binlog -name 'binlog.[0-9]*' -type f -size +8c -exec sha256sum {} + > /tmp/pq-save/binlog.sha
+test -s /tmp/pq-save/binlog.sha && test -s /tmp/pq-save/data/pq/pq.meta && mv /tmp/pq-save/data/pq/pq.meta /tmp/pq-save/old.meta && mkdir /tmp/pq-save/data/pq/pq.meta && echo fault-installed
+––– output –––
+fault-installed
+––– input –––
+mysql --ssl-mode=DISABLED -h127.0.0.1 -P19306 -e 'FLUSH RAMCHUNK pq' > /tmp/pq-save/flush.out 2>&1; echo $? > /tmp/pq-save/flush.exit
+mysql --ssl-mode=DISABLED -h127.0.0.1 -P19306 --skip-table --batch --raw --skip-column-names -e "SHOW TABLE pq STATUS LIKE 'tid%'" | tr '\t' ':' > /tmp/pq-save/failed-tids
+sha256sum --status -c /tmp/pq-save/binlog.sha 2>/dev/null && echo retained > /tmp/pq-save/binlog.result
+test -d /tmp/pq-save/data/pq/pq.meta && grep -q 'failed to rename meta' /tmp/pq-save/searchd.log && echo rename-failed
+––– output –––
+rename-failed
+––– input –––
+pid=$(cat /tmp/pq-save/searchd.pid); kill -9 "$pid" && timeout 10 bash -c 'while ps -o stat= -p "$1" | grep -q "^[^Z]"; do sleep 0.1; done' _ "$pid" && rmdir /tmp/pq-save/data/pq/pq.meta && mv /tmp/pq-save/old.meta /tmp/pq-save/data/pq/pq.meta && rm -f /tmp/pq-save/data/pq/pq.meta.new /tmp/pq-save/searchd.pid && echo killed-and-restored
+––– output –––
+killed-and-restored
+––– input –––
+: > /tmp/pq-save/searchd.log
+searchd --config /tmp/pq-save/searchd.conf >/dev/null 2>&1 && timeout 10 grep -qm1 'accepting connections' <(tail -n 1000 -f /tmp/pq-save/searchd.log) && echo restarted
+––– output –––
+restarted
+––– input –––
+mysql --ssl-mode=DISABLED -h127.0.0.1 -P19306 --skip-table --batch --raw --skip-column-names -e 'SELECT id,query FROM pq ORDER BY id ASC' | tr '\t' ':'
+––– output –––
+1:alpha
+2:beta
+––– input –––
+cat /tmp/pq-save/failed-tids /tmp/pq-save/binlog.result
+test "$(cat /tmp/pq-save/flush.exit)" != 0 && grep -q 'FLUSH RAMCHUNK failed' /tmp/pq-save/flush.out && echo flush-reported-error
+––– output –––
+tid:2
+tid_saved:1
+retained
+flush-reported-error
+––– input –––
+mysql --ssl-mode=DISABLED -h127.0.0.1 -P19306 --skip-table --batch --raw --skip-column-names -e "FLUSH TABLE pq; SHOW TABLE pq STATUS LIKE 'tid%'" | tr '\t' ':'
+––– output –––
+tid:2
+tid_saved:2
+––– input –––
+searchd --config /tmp/pq-save/searchd.conf --stopwait >/dev/null 2>&1 && echo stopped
+––– output –––
+stopped

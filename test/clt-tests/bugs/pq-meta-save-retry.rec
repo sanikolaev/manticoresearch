@@ -1,0 +1,104 @@
+––– comment –––
+Check open and buffered write failures, retry, TRUNCATE and FREEZE. A failed
+TRUNCATE must keep the live queries; a failed FREEZE must not leave a save lock.
+––– input –––
+mkdir -p /tmp/pq-retry/data /tmp/pq-retry/binlog
+cat > /tmp/pq-retry/searchd.conf <<'CONF'
+searchd {
+  listen = 127.0.0.1:19306:mysql
+  log = /tmp/pq-retry/searchd.log
+  pid_file = /tmp/pq-retry/searchd.pid
+  data_dir = /tmp/pq-retry/data
+  binlog_path = /tmp/pq-retry/binlog
+  binlog_flush = 1
+  rt_flush_period = 3600
+  watchdog = 0
+}
+CONF
+searchd --config /tmp/pq-retry/searchd.conf >/dev/null 2>&1 && timeout 10 grep -qm1 'accepting connections' <(tail -n 1000 -f /tmp/pq-retry/searchd.log) && echo ready
+––– output –––
+ready
+––– input –––
+mysql --ssl-mode=DISABLED -h127.0.0.1 -P19306 -e "CREATE TABLE pq (body text) type='pq'; INSERT INTO pq(id,query) VALUES (1,'alpha'); FLUSH TABLE pq; INSERT INTO pq(id,query) VALUES (2,'beta')" && cp /tmp/pq-retry/data/pq/pq.meta /tmp/pq-retry/old.meta && timeout 5 sha256sum /tmp/pq-retry/data/pq/pq.meta > /tmp/pq-retry/meta.sha && mkdir /tmp/pq-retry/data/pq/pq.meta.new && echo open-fault-installed
+––– output –––
+open-fault-installed
+––– input –––
+mysql --ssl-mode=DISABLED -h127.0.0.1 -P19306 -e 'FLUSH TABLE pq' > /tmp/pq-retry/flush.out 2>&1; test $? != 0 && grep -q 'failed to create' /tmp/pq-retry/flush.out && timeout 5 sha256sum --status -c /tmp/pq-retry/meta.sha && echo open-error
+mysql --ssl-mode=DISABLED -h127.0.0.1 -P19306 --skip-table --batch --raw --skip-column-names -e "SHOW TABLE pq STATUS LIKE 'tid%'" | tr '\t' ':'
+––– output –––
+open-error
+tid:2
+tid_saved:1
+––– input –––
+rmdir /tmp/pq-retry/data/pq/pq.meta.new && ln -s /dev/full /tmp/pq-retry/data/pq/pq.meta.new && test -c /tmp/pq-retry/data/pq/pq.meta.new && echo write-fault-installed
+––– output –––
+write-fault-installed
+––– input –––
+mysql --ssl-mode=DISABLED -h127.0.0.1 -P19306 -e 'FLUSH RAMCHUNK pq' > /tmp/pq-retry/flush.out 2>&1; test $? != 0 && grep -qi 'No space left on device' /tmp/pq-retry/flush.out && timeout 5 sha256sum --status -c /tmp/pq-retry/meta.sha && echo write-error
+mysql --ssl-mode=DISABLED -h127.0.0.1 -P19306 --skip-table --batch --raw --skip-column-names -e "SHOW TABLE pq STATUS LIKE 'tid%'" | tr '\t' ':'
+––– output –––
+write-error
+tid:2
+tid_saved:1
+––– comment –––
+The old implementation can rename the /dev/full symlink over the real meta.
+Detect this corruption, then repair the injected fault so the remaining checks
+can run even on the broken implementation. Never hash a device.
+––– input –––
+test ! -L /tmp/pq-retry/data/pq/pq.meta && test -f /tmp/pq-retry/data/pq/pq.meta && echo meta-file-preserved
+––– output –––
+meta-file-preserved
+––– input –––
+if [ -L /tmp/pq-retry/data/pq/pq.meta ]; then rm -f /tmp/pq-retry/data/pq/pq.meta && cp /tmp/pq-retry/old.meta /tmp/pq-retry/data/pq/pq.meta; fi
+rm -f /tmp/pq-retry/data/pq/pq.meta.new
+mysql --ssl-mode=DISABLED -h127.0.0.1 -P19306 --skip-table --batch --raw --skip-column-names -e "FLUSH TABLE pq; SHOW TABLE pq STATUS LIKE 'tid%'; INSERT INTO pq(id,query) VALUES (3,'gamma')" | tr '\t' ':'
+––– output –––
+tid:2
+tid_saved:2
+––– input –––
+timeout 5 sha256sum /tmp/pq-retry/data/pq/pq.meta > /tmp/pq-retry/meta.sha && mkdir /tmp/pq-retry/data/pq/pq.meta.new && echo open-fault-installed
+––– output –––
+open-fault-installed
+––– input –––
+mysql --ssl-mode=DISABLED -h127.0.0.1 -P19306 -e 'TRUNCATE TABLE pq' > /tmp/pq-retry/truncate.out 2>&1; test $? != 0 && grep -q 'failed to create' /tmp/pq-retry/truncate.out && timeout 5 sha256sum --status -c /tmp/pq-retry/meta.sha && echo truncate-error
+mysql --ssl-mode=DISABLED -h127.0.0.1 -P19306 --skip-table --batch --raw --skip-column-names -e "SELECT id,query FROM pq ORDER BY id ASC; SHOW TABLE pq STATUS LIKE 'tid%'" | tr '\t' ':'
+––– output –––
+truncate-error
+1:alpha
+2:beta
+3:gamma
+tid:3
+tid_saved:2
+––– input –––
+mysql --ssl-mode=DISABLED -h127.0.0.1 -P19306 -e 'FREEZE pq' > /tmp/pq-retry/freeze.out 2>&1; test $? != 0 && grep -q 'failed to create' /tmp/pq-retry/freeze.out && echo freeze-error
+mysql --ssl-mode=DISABLED -h127.0.0.1 -P19306 --skip-table --batch --raw --skip-column-names -e "SHOW TABLE pq STATUS LIKE 'locked'" | tr '\t' ':'
+––– output –––
+freeze-error
+locked:0
+––– input –––
+rmdir /tmp/pq-retry/data/pq/pq.meta.new
+mysql --ssl-mode=DISABLED -h127.0.0.1 -P19306 --skip-table --batch --raw --skip-column-names -e "FREEZE pq" | grep -q 'pq.meta' && echo frozen
+mysql --ssl-mode=DISABLED -h127.0.0.1 -P19306 --skip-table --batch --raw --skip-column-names -e "SHOW TABLE pq STATUS LIKE 'locked'; UNFREEZE pq; SHOW TABLE pq STATUS LIKE 'locked'; SHOW TABLE pq STATUS LIKE 'tid%'" | tr '\t' ':'
+––– output –––
+frozen
+locked:1
+locked:0
+tid:3
+tid_saved:3
+––– input –––
+mysql --ssl-mode=DISABLED -h127.0.0.1 -P19306 -e "TRUNCATE TABLE pq; INSERT INTO pq(id,query) VALUES (4,'delta')" && searchd --config /tmp/pq-retry/searchd.conf --stopwait >/dev/null 2>&1 && echo stopped
+––– output –––
+stopped
+––– input –––
+: > /tmp/pq-retry/searchd.log
+searchd --config /tmp/pq-retry/searchd.conf >/dev/null 2>&1 && timeout 10 grep -qm1 'accepting connections' <(tail -n 1000 -f /tmp/pq-retry/searchd.log) && echo restarted
+––– output –––
+restarted
+––– input –––
+mysql --ssl-mode=DISABLED -h127.0.0.1 -P19306 --skip-table --batch --raw --skip-column-names -e 'SELECT id,query FROM pq ORDER BY id ASC' | tr '\t' ':'
+––– output –––
+4:delta
+––– input –––
+searchd --config /tmp/pq-retry/searchd.conf --stopwait >/dev/null 2>&1 && echo stopped
+––– output –––
+stopped

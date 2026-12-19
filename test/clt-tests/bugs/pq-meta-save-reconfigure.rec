@@ -1,0 +1,84 @@
+––– comment –––
+An ALTER RECONFIGURE that cannot publish the new PQ metadata must not change
+the live matching behavior. Verify both a newly initialized config-mode table
+and one reopened from disk, without introducing a new transaction ID.
+––– input –––
+mkdir -p /tmp/pq-reconfigure/binlog
+cat > /tmp/pq-reconfigure/searchd.conf <<'CONF'
+index pq {
+  type = percolate
+  path = /tmp/pq-reconfigure/pq
+  rt_field = body
+  morphology = none
+}
+searchd {
+  listen = 127.0.0.1:19307:mysql
+  log = /tmp/pq-reconfigure/searchd.log
+  pid_file = /tmp/pq-reconfigure/searchd.pid
+  binlog_path = /tmp/pq-reconfigure/binlog
+  binlog_flush = 1
+  rt_flush_period = 3600
+  watchdog = 0
+}
+CONF
+MANTICORE_NO_BUDDY=1 searchd --config /tmp/pq-reconfigure/searchd.conf >/dev/null 2>&1 && timeout 10 grep -qm1 'accepting connections' <(tail -n 1000 -f /tmp/pq-reconfigure/searchd.log) && echo ready
+––– output –––
+ready
+––– input –––
+mysql --ssl-mode=DISABLED -h127.0.0.1 -P19307 -e "INSERT INTO pq(id,query,tags) VALUES (1,'run','test'); FLUSH TABLE pq" && sha256sum /tmp/pq-reconfigure/pq.meta > /tmp/pq-reconfigure/meta.sha && mkdir /tmp/pq-reconfigure/pq.meta.new && sed -i 's/morphology = none/morphology = stem_en/' /tmp/pq-reconfigure/searchd.conf && echo fault-installed
+––– output –––
+fault-installed
+––– input –––
+mysql --ssl-mode=DISABLED -h127.0.0.1 -P19307 --skip-table --batch --raw --skip-column-names -e "CALL PQ('pq','running',0 AS docs_json)" > /tmp/pq-reconfigure/matches && wc -l < /tmp/pq-reconfigure/matches
+mysql --ssl-mode=DISABLED -h127.0.0.1 -P19307 -e 'ALTER TABLE pq RECONFIGURE' > /tmp/pq-reconfigure/alter.out 2>&1; test $? != 0 && grep -q 'failed to create' /tmp/pq-reconfigure/alter.out && sha256sum --status -c /tmp/pq-reconfigure/meta.sha && echo alter-error
+mysql --ssl-mode=DISABLED -h127.0.0.1 -P19307 --skip-table --batch --raw --skip-column-names -e "CALL PQ('pq','running',0 AS docs_json)" > /tmp/pq-reconfigure/matches && wc -l < /tmp/pq-reconfigure/matches
+mysql --ssl-mode=DISABLED -h127.0.0.1 -P19307 --skip-table --batch --raw --skip-column-names -e "SELECT id,query,tags FROM pq; SHOW TABLE pq STATUS LIKE 'tid%'" | tr '\t' ':'
+––– output –––
+0
+alter-error
+0
+1:run:test
+tid:1
+tid_saved:1
+––– input –––
+rmdir /tmp/pq-reconfigure/pq.meta.new
+mysql --ssl-mode=DISABLED -h127.0.0.1 -P19307 -e 'ALTER TABLE pq RECONFIGURE' && echo altered
+mysql --ssl-mode=DISABLED -h127.0.0.1 -P19307 --skip-table --batch --raw --skip-column-names -e "CALL PQ('pq','running',0 AS docs_json)" > /tmp/pq-reconfigure/matches && wc -l < /tmp/pq-reconfigure/matches
+mysql --ssl-mode=DISABLED -h127.0.0.1 -P19307 --skip-table --batch --raw --skip-column-names -e "SHOW TABLE pq STATUS LIKE 'tid%'" | tr '\t' ':'
+––– output –––
+altered
+1
+tid:1
+tid_saved:1
+––– input –––
+searchd --config /tmp/pq-reconfigure/searchd.conf --stopwait >/dev/null 2>&1 && echo stopped
+: > /tmp/pq-reconfigure/searchd.log
+MANTICORE_NO_BUDDY=1 searchd --config /tmp/pq-reconfigure/searchd.conf >/dev/null 2>&1 && timeout 10 grep -qm1 'accepting connections' <(tail -n 1000 -f /tmp/pq-reconfigure/searchd.log) && echo restarted
+––– output –––
+stopped
+restarted
+––– input –––
+mysql --ssl-mode=DISABLED -h127.0.0.1 -P19307 --skip-table --batch --raw --skip-column-names -e "CALL PQ('pq','running',0 AS docs_json)" > /tmp/pq-reconfigure/matches && wc -l < /tmp/pq-reconfigure/matches
+sha256sum /tmp/pq-reconfigure/pq.meta > /tmp/pq-reconfigure/meta.sha && mkdir /tmp/pq-reconfigure/pq.meta.new && sed -i 's/morphology = stem_en/morphology = none/' /tmp/pq-reconfigure/searchd.conf && echo fault-installed
+mysql --ssl-mode=DISABLED -h127.0.0.1 -P19307 -e 'ALTER TABLE pq RECONFIGURE' > /tmp/pq-reconfigure/alter.out 2>&1; test $? != 0 && grep -q 'failed to create' /tmp/pq-reconfigure/alter.out && sha256sum --status -c /tmp/pq-reconfigure/meta.sha && echo alter-error
+mysql --ssl-mode=DISABLED -h127.0.0.1 -P19307 --skip-table --batch --raw --skip-column-names -e "CALL PQ('pq','running',0 AS docs_json)" > /tmp/pq-reconfigure/matches && wc -l < /tmp/pq-reconfigure/matches
+––– output –––
+1
+fault-installed
+alter-error
+1
+––– input –––
+rmdir /tmp/pq-reconfigure/pq.meta.new
+mysql --ssl-mode=DISABLED -h127.0.0.1 -P19307 -e 'ALTER TABLE pq RECONFIGURE' && echo altered
+mysql --ssl-mode=DISABLED -h127.0.0.1 -P19307 --skip-table --batch --raw --skip-column-names -e "CALL PQ('pq','running',0 AS docs_json)" > /tmp/pq-reconfigure/matches && wc -l < /tmp/pq-reconfigure/matches
+mysql --ssl-mode=DISABLED -h127.0.0.1 -P19307 --skip-table --batch --raw --skip-column-names -e "SELECT id,query,tags FROM pq; SHOW TABLE pq STATUS LIKE 'tid%'" | tr '\t' ':'
+––– output –––
+altered
+0
+1:run:test
+tid:1
+tid_saved:1
+––– input –––
+searchd --config /tmp/pq-reconfigure/searchd.conf --stopwait >/dev/null 2>&1 && echo stopped
+––– output –––
+stopped

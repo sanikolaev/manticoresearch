@@ -94,11 +94,13 @@ public:
 
 	bool Prealloc ( bool bStripPath, FilenameBuilder_i * pFilenameBuilder, StrVec_t & dWarnings ) override;
 	void PostSetup() override EXCLUDES ( m_tLock );
+	bool PostSetupChecked ( CSphString & sError ) override EXCLUDES ( m_tLock, m_tSaveLock );
 	bool BindAccum ( RtAccum_t * pAccExt, CSphString * pError = nullptr ) override;
 	TokenizerRefPtr_c CloneIndexingTokenizer() const override { return m_pTokenizerIndexing->Clone ( SPH_CLONE_INDEX ); }
 	void SaveMeta ( bool bShutdown = false ) EXCLUDES ( m_tLock, m_tSaveLock );
-	void SaveMetaUnl ( bool bShutdown ) REQUIRES ( m_tSaveLock ) EXCLUDES ( m_tLock );
-	void SaveMetaSnapshot ( const SharedPQSlice_t& dStored, int64_t iTID, bool bShutdown = false ) REQUIRES ( m_tSaveLock );
+	bool SaveMetaUnl ( CSphString & sError, bool bShutdown ) REQUIRES ( m_tSaveLock ) EXCLUDES ( m_tLock );
+	bool SaveMetaSnapshot ( const SharedPQSlice_t& dStored, int64_t iTID, CSphString & sError, bool bShutdown = false ) REQUIRES ( m_tSaveLock );
+	bool ForceRamFlushUnl ( const char * szReason, CSphString & sError ) REQUIRES ( m_tSaveLock ) EXCLUDES ( m_tLock );
 
 	enum class LOAD_E { ParseError_e, GeneralError_e, Ok_e };
 	LOAD_E LoadMetaJson ( const CSphString& sMeta, bool bStripPath, FilenameBuilder_i* pFilenameBuilder, StrVec_t& dWarnings );
@@ -110,11 +112,14 @@ public:
 	bool MultiQuery ( CSphQueryResult &, const CSphQuery &, const VecTraits_T<ISphMatchSorter *> &, const CSphMultiQueryArgs & ) const override;
 	bool DeleteDocument ( const VecTraits_T<DocID_t> &, CSphString & , RtAccum_t * pAccExt ) override { RollBack ( pAccExt ); return true; }
 	void ForceRamFlush ( const char* szReason ) final EXCLUDES ( m_tLock );
+	bool ForceRamFlushChecked ( const char* szReason, CSphString & sError ) override EXCLUDES ( m_tLock, m_tSaveLock );
 	bool IsFlushNeed() const override;
 	bool ForceDiskChunk () override;
+	RtActionResult_e ForceDiskChunkResult () override;
 	bool IsSameSettings ( CSphReconfigureSettings & tSettings, CSphReconfigureSetup & tSetup, StrVec_t & dWarnings, CSphString & sError ) const override;
 
 	bool Reconfigure ( CSphReconfigureSetup & tSetup ) override EXCLUDES ( m_tLock );
+	RtActionResult_e ReconfigureResult ( CSphReconfigureSetup & tSetup ) override EXCLUDES ( m_tLock );
 	void ProcessDiskChunk ( int, VisitChunk_fn&& ) const final {};
 	int64_t GetLastFlushTimestamp() const override { return m_tmSaved; }
 
@@ -126,6 +131,7 @@ public:
 	void				ProhibitSave() final;
 	void				EnableSave() final;
 	void				LockFileState ( CSphVector<CSphString> & dFiles ) final;
+	bool				LockFileStateChecked ( CSphVector<CSphString> & dFiles, CSphString & sError ) override EXCLUDES ( m_tLock, m_tSaveLock );
 
 	const CSphSchema &GetMatchSchema () const override { return m_tMatchSchema; }
 	virtual uint64_t GetSchemaHash () const final { return 0; }
@@ -149,6 +155,7 @@ private:
 	int64_t							m_tmSaved = 0;
 	int								m_iDisabledCounter = 0;
 	bool							m_bHasFiles = false;
+	std::atomic<bool>				m_bMetaSaveFailed { false };
 
 	StoredQuerySharedPtrVecSharedPtr_t	m_pQueries GUARDED_BY ( m_tLock );
 	OpenHashTable_T<int64_t, int>		m_hQueries GUARDED_BY ( m_tLock ); // QUID -> query
@@ -180,7 +187,7 @@ private:
 
 	StoredQuerySharedPtrVecSharedPtr_t MakeClone () const REQUIRES_SHARED ( m_tLock );
 	void AddToStoredUnl ( StoredQuerySharedPtr_t tNew ) REQUIRES ( m_tLock );
-	void PostSetupUnl () REQUIRES ( m_tLock, m_tSaveLock );
+	bool PostSetupUnl ( CSphString & sError, bool bReconfigure = false ) REQUIRES ( m_tLock, m_tSaveLock );
 	SharedPQSlice_t GetStored () const EXCLUDES ( m_tLock );
 	SharedPQSlice_t GetStoredUnl () const REQUIRES_SHARED ( m_tLock );
 	bool IsSaveDisabled() const noexcept;
@@ -2415,7 +2422,7 @@ bool PercolateIndex_c::MultiQuery ( CSphQueryResult & tResult, const CSphQuery &
 	return false;
 }
 
-void PercolateIndex_c::PostSetupUnl()
+bool PercolateIndex_c::PostSetupUnl ( CSphString & sSaveError, bool bReconfigure )
 {
 	PercolateIndex_i::PostSetup();
 	m_iMaxCodepointLength = m_pTokenizer->GetMaxCodepointLength();
@@ -2492,17 +2499,25 @@ void PercolateIndex_c::PostSetupUnl()
 	}
 	m_dLoadedQueries.Reset ( 0 );
 
-	// still need index files for index just created from config
-	if ( !m_bHasFiles )
-		SaveMetaSnapshot ( SharedPQSlice_t ( m_pQueries ), m_iTID );
+	// Initial setup needs a meta file; a reconfiguration must persist settings
+	// even on an existing table and without a new binlog TID.
+	if ( bReconfigure || !m_bHasFiles )
+		return SaveMetaSnapshot ( SharedPQSlice_t ( m_pQueries ), m_iTID, sSaveError );
 
+	return true;
 }
 
 void PercolateIndex_c::PostSetup () EXCLUDES ( m_tLock )
 {
+	CSphString sError;
+	PostSetupChecked ( sError );
+}
+
+bool PercolateIndex_c::PostSetupChecked ( CSphString & sError )
+{
 	ScopedCoroMutex_t tSave ( m_tSaveLock );
 	SccWL_t wLock ( m_tLock );
-	PostSetupUnl();
+	return PostSetupUnl ( sError );
 }
 
 // load old-style (legacy) binary meta
@@ -2823,25 +2838,31 @@ bool PercolateIndex_c::Prealloc ( bool bStripPath, FilenameBuilder_i * pFilename
 void operator<< ( JsonEscapedBuilder& tOut, const StoredQueryDesc_t& tQuery );
 
 // iTID must be the TID of dStored: binlog replay skips every txn up to it
-void PercolateIndex_c::SaveMetaSnapshot ( const SharedPQSlice_t& dStored, int64_t iTID, bool bShutdown )
+bool PercolateIndex_c::SaveMetaSnapshot ( const SharedPQSlice_t& dStored, int64_t iTID, CSphString & sError, bool bShutdown )
 {
-	// sanity check
+	// Never report a skipped save as a committed snapshot.
 	if ( m_iLockFD<0 || IsSaveDisabled() )
-		return;
+	{
+		sError.SetSprintf ( "table '%s': metadata save is disabled or table is not locked", GetName() );
+		return false;
+	}
+
+	auto fnFail = [&]()
+	{
+		m_bMetaSaveFailed = true;
+		sphWarning ( "table '%s': %s", GetName(), sError.cstr() );
+		return false;
+	};
 
 	// write new meta
 	CSphString sNameMeta = GetFilename("meta");
 	CSphString sNameMetaNew = GetFilename ( "meta.new" );
 
 	const int iBuffSize = 262144;
-	CSphString sError;
 	CSphWriter tMetaWriter;
 	tMetaWriter.SetBufferSize ( iBuffSize );
 	if ( !tMetaWriter.OpenFile ( sNameMetaNew, sError ) )
-	{
-		sphWarning ( "failed to serialize meta: %s", sError.cstr() );
-		return;
-	}
+		return fnFail();
 
 	JsonEscapedBuilder sNewMeta;
 	sNewMeta.GrowEnough ( Min ( iBuffSize*2/3, dStored.GetLength() * 64 ) );
@@ -2886,12 +2907,18 @@ void PercolateIndex_c::SaveMetaSnapshot ( const SharedPQSlice_t& dStored, int64_
 	sNewMeta.FinishBlocks();
 	tMetaWriter.PutString ( (Str_t)sNewMeta );
 	tMetaWriter.CloseFile();
+	if ( tMetaWriter.IsError() )
+		return fnFail();
 	sNewMeta.Clear();
 	// could be better to add check mode for PQ into indextool
 
 	// rename
 	if ( sph::rename ( sNameMetaNew.cstr(), sNameMeta.cstr() ) )
-		sphWarning ( "failed to rename meta (src=%s, dst=%s, errno=%d, error=%s)", sNameMetaNew.cstr(), sNameMeta.cstr(), errno, strerrorm( errno ) );
+	{
+		int iErrno = errno;
+		sError.SetSprintf ( "failed to rename meta (src=%s, dst=%s, errno=%d, error=%s)", sNameMetaNew.cstr(), sNameMeta.cstr(), iErrno, strerrorm ( iErrno ) );
+		return fnFail();
+	}
 
 	SaveMutableSettings ( m_tMutableSettings, GetFilename ( SPH_EXT_SETTINGS ) );
 
@@ -2899,16 +2926,19 @@ void PercolateIndex_c::SaveMetaSnapshot ( const SharedPQSlice_t& dStored, int64_
 	Binlog::NotifyIndexFlush ( iTID, GetName(), (Binlog::Shutdown_e)bShutdown, Binlog::NoSave );
 	m_iSavedTID = iTID;
 	m_tmSaved = sphMicroTimer();
+	m_bMetaSaveFailed = false;
+	return true;
 }
 
 
 void PercolateIndex_c::SaveMeta ( bool bShutdown )
 {
 	ScopedCoroMutex_t tSave ( m_tSaveLock );
-	SaveMetaUnl ( bShutdown );
+	CSphString sError;
+	SaveMetaUnl ( sError, bShutdown );
 }
 
-void PercolateIndex_c::SaveMetaUnl ( bool bShutdown )
+bool PercolateIndex_c::SaveMetaUnl ( CSphString & sError, bool bShutdown )
 {
 	// commits change the queries and m_iTID under the write lock, so take both under one read lock
 	SharedPQSlice_t dStored;
@@ -2918,7 +2948,7 @@ void PercolateIndex_c::SaveMetaUnl ( bool bShutdown )
 		dStored = GetStoredUnl();
 		iTID = m_iTID;
 	}
-	SaveMetaSnapshot ( dStored, iTID, bShutdown );
+	return SaveMetaSnapshot ( dStored, iTID, sError, bShutdown );
 }
 
 bool PercolateIndex_c::Truncate ( CSphString & sError, Truncate_e eAction )
@@ -2926,13 +2956,21 @@ bool PercolateIndex_c::Truncate ( CSphString & sError, Truncate_e eAction )
 	ScopedCoroMutex_t tSave ( m_tSaveLock );
 	SccWL_t wLock ( m_tLock );
 
-	m_hQueries.Reset ( 256 );
-	m_pQueries = new CSphVector<StoredQuerySharedPtr_t>;
+	// Prepare the empty snapshot before changing the live query set. On failure,
+	// keep the old RAM state and binlog so the caller can retry safely.
+	StoredQuerySharedPtrVecSharedPtr_t pEmpty;
+	pEmpty = new CSphVector<StoredQuerySharedPtr_t>;
 
-	// update and save meta
-	// current TID will be saved, so replay will properly skip preceding txns
+	// DROP intentionally discards the table; a failing save must not prevent it.
+	// TRUNCATE, however, must commit metadata before discarding the rules.
 	// FIXME!!! however it should be replicated to cluster maybe with TOI
-	SaveMetaSnapshot ( SharedPQSlice_t ( m_pQueries ), m_iTID );
+	CSphString sDropError;
+	if ( !SaveMetaSnapshot ( SharedPQSlice_t ( pEmpty ), m_iTID, eAction==TRUNCATE ? sError : sDropError ) && eAction==TRUNCATE )
+		return false;
+
+	m_hQueries.Reset ( 256 );
+	m_pQueries = std::move ( pEmpty );
+	++m_iGeneration;
 
 	// allow binlog to unlink now-redundant data files
 	Binlog::NotifyIndexFlush ( m_iTID, GetName (), Binlog::NoShutdown, eAction==TRUNCATE ? Binlog::ForceSave : Binlog::DropTable );
@@ -3022,6 +3060,30 @@ bool PercolateIndex_c::IsSameSettings ( CSphReconfigureSettings & tSettings, CSp
 bool PercolateIndex_c::Reconfigure ( CSphReconfigureSetup & tSetup )
 {
 	ScopedCoroMutex_t tSave ( m_tSaveLock ); // a save writes the settings changed below
+	SccWL_t wLock ( m_tLock ); // no concurrent query mutations during reconfigure
+	if ( m_iLockFD<0 || IsSaveDisabled() )
+	{
+		m_sLastError.SetSprintf ( "table '%s': metadata save is disabled or table is not locked", GetName() );
+		return false;
+	}
+
+	// Keep the entire old live configuration, including compiled queries, until
+	// the new metadata is committed. A failed ALTER must not change matching
+	// semantics or discard rules that cannot be compiled with the new settings.
+	auto tOldSchema = m_tSchema;
+	auto tOldSettings = m_tSettings;
+	auto pOldTokenizer = m_pTokenizer;
+	auto pOldQueryTokenizer = m_pQueryTokenizer;
+	auto pOldQueryTokenizerJson = m_pQueryTokenizerJson;
+	auto pOldTokenizerIndexing = m_pTokenizerIndexing;
+	auto pOldDict = m_pDict;
+	auto pOldFieldFilter = std::move ( m_pFieldFilter );
+	auto tOldMorphFields = m_tMorphFields;
+	auto dOldHitlessWords = std::move ( m_dHitlessWords );
+	int iOldMaxCodepointLength = m_iMaxCodepointLength;
+	auto pOldQueries = m_pQueries;
+	auto hOldQueries = std::move ( m_hQueries );
+
 	m_tSchema = tSetup.m_tSchema;
 
 	Setup ( tSetup.m_tIndex );
@@ -3032,8 +3094,6 @@ bool PercolateIndex_c::Reconfigure ( CSphReconfigureSetup & tSetup )
 	m_iMaxCodepointLength = m_pTokenizer->GetMaxCodepointLength();
 	SetupQueryTokenizer();
 
-	SccWL_t wLock ( m_tLock ); // ensure nothing will be changed during reconfigure pass.
-
 	m_dLoadedQueries.Reset ( m_pQueries->GetLength() );
 	ARRAY_FOREACH ( i, m_dLoadedQueries )
 	{
@@ -3043,22 +3103,46 @@ bool PercolateIndex_c::Reconfigure ( CSphReconfigureSetup & tSetup )
 		tQuery.m_iQUID = pStored->m_iQUID;
 		tQuery.m_sQuery = pStored->m_sQuery;
 		tQuery.m_sTags = pStored->m_sTags;
+		tQuery.m_bQL = pStored->m_bQL;
 		tQuery.m_dFilters.CopyFrom ( pStored->m_dFilters );
 		tQuery.m_dFilterTree.CopyFrom ( pStored->m_dFilterTree );
 	}
 
 	m_pQueries = new CSphVector<StoredQuerySharedPtr_t>;
 	m_hQueries.Clear();
+	++m_iGeneration;
 
-	// note: m_tLockHash and m_tLock is still held here.
-	PostSetupUnl();
-	return true;
+	if ( PostSetupUnl ( m_sLastError, true ) )
+		return true;
+
+	// SaveMetaSnapshot did not publish the new meta. Restore the old state
+	// without recompiling queries (which could itself fail or lose rules).
+	m_tSchema = std::move ( tOldSchema );
+	m_tSettings = std::move ( tOldSettings );
+	m_pTokenizer = std::move ( pOldTokenizer );
+	m_pQueryTokenizer = std::move ( pOldQueryTokenizer );
+	m_pQueryTokenizerJson = std::move ( pOldQueryTokenizerJson );
+	m_pTokenizerIndexing = std::move ( pOldTokenizerIndexing );
+	m_pDict = std::move ( pOldDict );
+	m_pFieldFilter = std::move ( pOldFieldFilter );
+	m_tMorphFields = std::move ( tOldMorphFields );
+	m_dHitlessWords = std::move ( dOldHitlessWords );
+	m_iMaxCodepointLength = iOldMaxCodepointLength;
+	m_pQueries = std::move ( pOldQueries );
+	m_hQueries = std::move ( hOldQueries );
+	++m_iGeneration;
+	return false;
+}
+
+RtActionResult_e PercolateIndex_c::ReconfigureResult ( CSphReconfigureSetup & tSetup )
+{
+	return Reconfigure ( tSetup ) ? RtActionResult_e::OK : RtActionResult_e::TABLE_USABLE;
 }
 
 bool PercolateIndex_c::IsFlushNeed() const
 {
 	// m_iTID get managed by binlog that is why wo binlog there is no need to compare it
-	if ( Binlog::IsActive() && m_iTID<=m_iSavedTID )
+	if ( Binlog::IsActive() && !m_bMetaSaveFailed && m_tmSaved && m_iTID<=m_iSavedTID )
 		return false;
 
 	return !IsSaveDisabled();
@@ -3067,17 +3151,26 @@ bool PercolateIndex_c::IsFlushNeed() const
 
 void PercolateIndex_c::ForceRamFlush ( const char * szReason )
 {
-	if ( !IsFlushNeed() )
-		return;
+	CSphString sError;
+	ForceRamFlushChecked ( szReason, sError );
+}
+
+bool PercolateIndex_c::ForceRamFlushChecked ( const char * szReason, CSphString & sError )
+{
+	ScopedCoroMutex_t tSave ( m_tSaveLock );
+	return ForceRamFlushUnl ( szReason, sError );
+}
+
+bool PercolateIndex_c::ForceRamFlushUnl ( const char * szReason, CSphString & sError )
+{
+	if ( !IsFlushNeed() ) // saved by a flush we waited for, or already frozen
+		return true;
 
 	int64_t tmStart = sphMicroTimer();
-	ScopedCoroMutex_t tSave ( m_tSaveLock );
-	if ( !IsFlushNeed() ) // saved by a flush we waited for
-		return;
-
 	int64_t iWasTID = m_iSavedTID;
 	int64_t tmWas = m_tmSaved;
-	SaveMetaUnl ( false );
+	if ( !SaveMetaUnl ( sError, false ) )
+		return false;
 
 	int64_t tmNow = sphMicroTimer();
 	int64_t tmAge = tmNow - tmWas;
@@ -3085,12 +3178,21 @@ void PercolateIndex_c::ForceRamFlush ( const char * szReason )
 
 	sphInfo ( "percolate: table %s: saved ok (mode=%s, last TID=" INT64_FMT ", current TID=" INT64_FMT ", "
 		"time delta=%d sec, took=%d.%03d sec)", GetName(), szReason, iWasTID, m_iSavedTID, (int) (tmAge/1000000), (int)(tmSave/1000000), (int)((tmSave/1000)%1000) );
+	return true;
 }
 
 bool PercolateIndex_c::ForceDiskChunk()
 {
-	ForceRamFlush ( "forced" );
-	return true;
+	return ForceDiskChunkResult()==RtActionResult_e::OK;
+}
+
+RtActionResult_e PercolateIndex_c::ForceDiskChunkResult()
+{
+	CSphString sError;
+	if ( ForceRamFlushChecked ( "forced", sError ) )
+		return RtActionResult_e::OK;
+	m_sLastError = sError;
+	return RtActionResult_e::TABLE_USABLE;
 }
 
 bool PercolateIndex_c::IsSaveDisabled() const noexcept
@@ -3115,10 +3217,19 @@ void PercolateIndex_c::EnableSave()
 
 void PercolateIndex_c::LockFileState ( StrVec_t & dFiles )
 {
-	ForceRamFlush ( "forced" );
+	CSphString sError;
+	LockFileStateChecked ( dFiles, sError );
+}
+
+bool PercolateIndex_c::LockFileStateChecked ( StrVec_t & dFiles, CSphString & sError )
+{
+	ScopedCoroMutex_t tSave ( m_tSaveLock );
+	if ( !ForceRamFlushUnl ( "forced", sError ) )
+		return false;
 	++m_iDisabledCounter;
 
 	GetIndexFiles ( dFiles, dFiles );
+	return true;
 }
 
 

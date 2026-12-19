@@ -139,7 +139,8 @@ void SstProgress_c::CollectFilesStats ( const VecTraits_T<CSphString> & dIndexes
 
 		RIdx_T<RtIndex_i*> pIndex { pServed };
 		StrVec_t dFiles;
-		pIndex->LockFileState ( dFiles );
+		if ( !pIndex->LockFileStateChecked ( dFiles, sError ) )
+			continue; // no lock acquired; the actual transfer will report its error
 		pIndex->EnableSave();
 
 		tStat.m_uFiles = dFiles.GetLength();

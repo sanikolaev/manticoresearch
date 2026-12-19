@@ -1393,6 +1393,7 @@ public:
 
 	/// called when index is loaded and prepared to work
 	virtual void				PostSetup();
+	virtual bool				PostSetupChecked ( CSphString & ) { PostSetup(); return true; }
 
 public:
 	/// return index document, bytes totals (FIXME? remove this in favor of GetStatus() maybe?)

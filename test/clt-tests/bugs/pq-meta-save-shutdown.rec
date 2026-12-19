@@ -1,0 +1,59 @@
+––– comment –––
+Fail a multi-table FREEZE without leaking or releasing any pre-existing lock.
+Then fail the metadata rename during normal shutdown; recovery must retain all
+acknowledged rules and stopwait must report that shutdown was incomplete.
+––– input –––
+rm -rf /tmp/pq-shutdown
+mkdir -p /tmp/pq-shutdown/data /tmp/pq-shutdown/binlog
+cat > /tmp/pq-shutdown/searchd.conf <<'CONF'
+searchd {
+  listen = 127.0.0.1:19307:mysql
+  log = /tmp/pq-shutdown/searchd.log
+  pid_file = /tmp/pq-shutdown/searchd.pid
+  data_dir = /tmp/pq-shutdown/data
+  binlog_path = /tmp/pq-shutdown/binlog
+  binlog_flush = 1
+  rt_flush_period = 3600
+  watchdog = 0
+}
+CONF
+searchd --config /tmp/pq-shutdown/searchd.conf >/dev/null 2>&1 && timeout 10 grep -qm1 'accepting connections' <(tail -n 1000 -f /tmp/pq-shutdown/searchd.log) && echo ready
+––– output –––
+ready
+––– input –––
+mysql --ssl-mode=DISABLED -h127.0.0.1 -P19307 --skip-table --batch --raw --skip-column-names -e "CREATE TABLE healthy (body text) type='pq'; CREATE TABLE pq (body text) type='pq'; INSERT INTO pq(id,query) VALUES (1,'alpha'); FLUSH TABLE pq; INSERT INTO pq(id,query) VALUES (2,'beta'); FREEZE healthy" >/dev/null && mkdir /tmp/pq-shutdown/data/pq/pq.meta.new && echo ready-to-freeze
+––– output –––
+ready-to-freeze
+––– input –––
+mysql --ssl-mode=DISABLED -h127.0.0.1 -P19307 -e 'FREEZE healthy,pq' > /tmp/pq-shutdown/freeze.out 2>&1; test $? != 0 && grep -q 'failed to create' /tmp/pq-shutdown/freeze.out && echo freeze-error
+mysql --ssl-mode=DISABLED -h127.0.0.1 -P19307 --skip-table --batch --raw --skip-column-names -e "SHOW TABLE healthy STATUS LIKE 'locked'; SHOW TABLE pq STATUS LIKE 'locked'" | tr '\t' ':'
+––– output –––
+freeze-error
+locked:1
+locked:0
+––– input –––
+mysql --ssl-mode=DISABLED -h127.0.0.1 -P19307 -e 'UNFREEZE healthy' && rmdir /tmp/pq-shutdown/data/pq/pq.meta.new && mv /tmp/pq-shutdown/data/pq/pq.meta /tmp/pq-shutdown/old.meta && mkdir /tmp/pq-shutdown/data/pq/pq.meta && echo rename-fault-installed
+––– output –––
+rename-fault-installed
+––– input –––
+searchd --config /tmp/pq-shutdown/searchd.conf --stopwait > /tmp/pq-shutdown/stop.out 2>&1; test $? != 0 && grep -q 'failed to rename meta' /tmp/pq-shutdown/searchd.log && grep -q 'shutdown incomplete' /tmp/pq-shutdown/searchd.log && echo shutdown-reported-error
+––– output –––
+shutdown-reported-error
+––– input –––
+rmdir /tmp/pq-shutdown/data/pq/pq.meta && mv /tmp/pq-shutdown/old.meta /tmp/pq-shutdown/data/pq/pq.meta && rm -f /tmp/pq-shutdown/data/pq/pq.meta.new /tmp/pq-shutdown/searchd.pid && echo restored
+––– output –––
+restored
+––– input –––
+: > /tmp/pq-shutdown/searchd.log
+searchd --config /tmp/pq-shutdown/searchd.conf >/dev/null 2>&1 && timeout 10 grep -qm1 'accepting connections' <(tail -n 1000 -f /tmp/pq-shutdown/searchd.log) && echo restarted
+––– output –––
+restarted
+––– input –––
+mysql --ssl-mode=DISABLED -h127.0.0.1 -P19307 --skip-table --batch --raw --skip-column-names -e 'SELECT id,query FROM pq ORDER BY id ASC' | tr '\t' ':'
+––– output –––
+1:alpha
+2:beta
+––– input –––
+searchd --config /tmp/pq-shutdown/searchd.conf --stopwait >/dev/null 2>&1 && echo stopped
+––– output –––
+stopped
